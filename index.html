@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>PeerJS P2P Chat Room</title>
-    <link rel="stylesheet" href="style.css?v=5">
+    <link rel="stylesheet" href="style.css?v=6">
 
     <!-- PeerJS client -->
     <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
@@ -57,6 +57,22 @@
             <ul id="user-list"></ul>
         </section>
 
+        <section id="video-section">
+            <h2>Webcam Chat</h2>
+            <div class="video-controls">
+                <button id="toggle-camera">Start Camera</button>
+                <button id="toggle-mic" class="secondary-btn" disabled>Mute Mic</button>
+                <button id="toggle-video" class="secondary-btn" disabled>Hide Video</button>
+            </div>
+            <p id="media-status" class="media-status">Camera is off</p>
+            <div id="video-grid" class="video-grid">
+                <div id="local-video-card" class="video-card hidden">
+                    <video id="local-video" autoplay playsinline muted></video>
+                    <span class="video-label">You</span>
+                </div>
+            </div>
+        </section>
+
         <section>
             <h2>Chat</h2>
             <div id="queue-status"></div>
@@ -79,6 +95,6 @@
         </div>
     </div>
 
-    <script src="script.js?v=6"></script>
+    <script src="script.js?v=7"></script>
 </body>
 </html>

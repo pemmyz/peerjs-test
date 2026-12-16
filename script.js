@@ -1,6 +1,6 @@
 // ==========================================
-// PeerJS Host-Relayed Multi-User P2P Chat Room
-// First browser acts as Relay Host + Custom nicknames + Buffered delivery queue + Heartbeat + QR Connect
+// PeerJS Host-Relayed Multi-User P2P Chat Room + WebRTC Mesh Webcam Chat
+// First browser acts as Relay Host for text/signaling + Direct WebRTC MediaConnections for webcam/audio
 // ==========================================
 
 // DOM elements
@@ -16,6 +16,15 @@ const messageInput = document.getElementById("message");
 const queueStatusEl = document.getElementById("queue-status");
 const playerPingEl = document.getElementById("player-ping");
 const serverPingEl = document.getElementById("server-ping");
+
+// Webcam DOM elements
+const toggleCameraBtn = document.getElementById("toggle-camera");
+const toggleMicBtn = document.getElementById("toggle-mic");
+const toggleVideoBtn = document.getElementById("toggle-video");
+const mediaStatusEl = document.getElementById("media-status");
+const videoGridEl = document.getElementById("video-grid");
+const localVideoCardEl = document.getElementById("local-video-card");
+const localVideoEl = document.getElementById("local-video");
 
 // QR Modal DOM elements
 const qrModal = document.getElementById("qr-modal");
@@ -74,6 +83,11 @@ let hostPeerId = null;
 const peers = new Map();
 let roomUsers = []; // Roster synced from Host to Clients
 
+// WebRTC Media (Webcam & Mic) state
+let localStream = null;
+const outgoingMediaCalls = new Map(); // remotePeerId -> MediaConnection (we send localStream)
+const incomingMediaCalls = new Map(); // remotePeerId -> { call, cardEl, videoEl, labelEl, fallbackName }
+
 // Reconnection state
 let signalingRetryTimer = null;
 let signalingRetryAttempts = 0;
@@ -123,6 +137,12 @@ function setStatus(text) {
     status.textContent = text;
 }
 
+function setMediaStatus(text) {
+    if (mediaStatusEl) {
+        mediaStatusEl.textContent = text;
+    }
+}
+
 function safeSend(conn, payload) {
     if (!conn || !conn.open) return false;
     try {
@@ -144,6 +164,19 @@ function sanitizeUsername(name, fallbackId = "") {
 
 function getUsername() {
     return sanitizeUsername(usernameInput.value, peer && peer.id ? peer.id : "");
+}
+
+function getDisplayNameForPeer(peerId, fallbackName = null) {
+    if (peer && peerId === peer.id) {
+        return getUsername();
+    }
+    if (!isHost && roomUsers.length > 0) {
+        const found = roomUsers.find(u => u.id === peerId);
+        if (found && found.username) return found.username;
+    }
+    const entry = peers.get(peerId);
+    if (entry && entry.username) return entry.username;
+    return sanitizeUsername(fallbackName, peerId);
 }
 
 function formatTime(ts) {
@@ -215,6 +248,7 @@ function renderUserList() {
         if (userCountEl) {
             userCountEl.textContent = String(activeCount || roomUsers.length);
         }
+        refreshVideoLabels();
         return;
     }
 
@@ -254,6 +288,7 @@ function renderUserList() {
     if (userCountEl) {
         userCountEl.textContent = String(activeCount);
     }
+    refreshVideoLabels();
 }
 
 function escapeHtml(str) {
@@ -397,6 +432,389 @@ function stopServerPing() {
 }
 
 // ==========================================
+// WEBRTC WEBCAM & AUDIO CHAT (PEERJS MEDIACONNECTION)
+// ==========================================
+
+function getActiveRoomPeerIds() {
+    const ids = new Set();
+
+    if (isHost) {
+        for (const entry of peers.values()) {
+            if (!entry.left && entry.conn && entry.conn.open) {
+                ids.add(entry.id);
+            }
+        }
+        return ids;
+    }
+
+    if (roomUsers.length > 0) {
+        for (const u of roomUsers) {
+            if (u.id && (!peer || u.id !== peer.id) && u.connected) {
+                ids.add(u.id);
+            }
+        }
+        return ids;
+    }
+
+    if (hostPeerId) {
+        const hostEntry = peers.get(hostPeerId);
+        if (hostEntry && !hostEntry.left && hostEntry.conn && hostEntry.conn.open) {
+            ids.add(hostPeerId);
+        }
+    }
+
+    return ids;
+}
+
+function refreshVideoLabels() {
+    if (localVideoCardEl) {
+        const localLabel = localVideoCardEl.querySelector(".video-label");
+        if (localLabel) {
+            localLabel.textContent = `You (${getUsername()})`;
+        }
+    }
+
+    for (const [remotePeerId, info] of incomingMediaCalls.entries()) {
+        if (info.labelEl) {
+            const name = getDisplayNameForPeer(remotePeerId, info.fallbackName);
+            info.labelEl.textContent = info.autoplayMuted ? `${name} (click to unmute)` : name;
+        }
+    }
+}
+
+function updateMediaControlsUI() {
+    if (!toggleCameraBtn) return;
+
+    const hasStream = Boolean(localStream);
+    const audioTrack = hasStream ? localStream.getAudioTracks()[0] : null;
+    const videoTrack = hasStream ? localStream.getVideoTracks()[0] : null;
+
+    toggleCameraBtn.textContent = hasStream ? "Stop Camera" : "Start Camera";
+    toggleCameraBtn.classList.toggle("danger-btn", hasStream);
+
+    if (toggleMicBtn) {
+        toggleMicBtn.disabled = !audioTrack;
+        toggleMicBtn.textContent = !audioTrack || audioTrack.enabled ? "Mute Mic" : "Unmute Mic";
+    }
+
+    if (toggleVideoBtn) {
+        toggleVideoBtn.disabled = !videoTrack;
+        toggleVideoBtn.textContent = !videoTrack || videoTrack.enabled ? "Hide Video" : "Show Video";
+    }
+
+    if (localVideoCardEl) {
+        localVideoCardEl.classList.toggle("hidden", !hasStream);
+    }
+
+    refreshVideoLabels();
+}
+
+async function startLocalMedia() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setMediaStatus("Camera access requires HTTPS or localhost.");
+        return;
+    }
+
+    if (localStream) return;
+
+    toggleCameraBtn.disabled = true;
+    setMediaStatus("Requesting camera and microphone...");
+
+    try {
+        try {
+            localStream = await navigator.mediaDevices.getUserMedia({
+                video: true,
+                audio: true
+            });
+        } catch (err) {
+            // Fallback to video-only if microphone is unavailable
+            if (err && (err.name === "NotFoundError" || err.name === "OverconstrainedError")) {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: true,
+                    audio: false
+                });
+            } else {
+                throw err;
+            }
+        }
+
+        if (localVideoEl) {
+            localVideoEl.srcObject = localStream;
+            localVideoEl.play().catch(() => {});
+        }
+
+        const hasAudio = localStream.getAudioTracks().length > 0;
+        setMediaStatus(hasAudio ? "Camera & microphone active" : "Camera active (no microphone)");
+        updateMediaControlsUI();
+        syncOutgoingMediaCalls();
+    } catch (error) {
+        console.error("Failed to access camera/microphone:", error);
+        setMediaStatus(`Camera error: ${error.message || error.name}`);
+        localStream = null;
+        updateMediaControlsUI();
+    } finally {
+        toggleCameraBtn.disabled = false;
+    }
+}
+
+function stopLocalMedia(notifyPeers = true) {
+    if (!localStream) {
+        updateMediaControlsUI();
+        return;
+    }
+
+    for (const track of localStream.getTracks()) {
+        track.stop();
+    }
+    localStream = null;
+
+    if (localVideoEl) {
+        localVideoEl.srcObject = null;
+    }
+
+    for (const targetId of Array.from(outgoingMediaCalls.keys())) {
+        removeOutgoingMediaCall(targetId);
+    }
+
+    if (notifyPeers && peer && peer.id) {
+        broadcastToOpenPeers({
+            type: "camera-stopped",
+            peerId: peer.id
+        });
+    }
+
+    setMediaStatus("Camera is off");
+    updateMediaControlsUI();
+}
+
+function toggleCamera() {
+    if (localStream) {
+        stopLocalMedia(true);
+    } else {
+        startLocalMedia();
+    }
+}
+
+function toggleMic() {
+    if (!localStream) return;
+    const tracks = localStream.getAudioTracks();
+    if (tracks.length === 0) return;
+
+    const nextEnabled = !tracks[0].enabled;
+    for (const track of tracks) {
+        track.enabled = nextEnabled;
+    }
+    updateMediaControlsUI();
+}
+
+function toggleVideo() {
+    if (!localStream) return;
+    const tracks = localStream.getVideoTracks();
+    if (tracks.length === 0) return;
+
+    const nextEnabled = !tracks[0].enabled;
+    for (const track of tracks) {
+        track.enabled = nextEnabled;
+    }
+    updateMediaControlsUI();
+}
+
+function startOutgoingMediaCall(targetPeerId) {
+    if (!localStream || !peer || !peer.id || peer.disconnected || peer.destroyed) return;
+    if (!targetPeerId || targetPeerId === peer.id) return;
+    if (outgoingMediaCalls.has(targetPeerId)) return;
+
+    console.log("Starting WebRTC media call to", targetPeerId);
+    const call = peer.call(targetPeerId, localStream, {
+        metadata: {
+            username: getUsername()
+        }
+    });
+
+    if (!call) return;
+
+    outgoingMediaCalls.set(targetPeerId, call);
+
+    call.on("close", () => {
+        if (outgoingMediaCalls.get(targetPeerId) === call) {
+            outgoingMediaCalls.delete(targetPeerId);
+        }
+    });
+
+    call.on("error", err => {
+        console.warn("Outgoing media call error with", targetPeerId, err);
+        if (outgoingMediaCalls.get(targetPeerId) === call) {
+            outgoingMediaCalls.delete(targetPeerId);
+        }
+    });
+}
+
+function handleIncomingCall(call) {
+    if (!call || !call.peer) return;
+
+    const remotePeerId = call.peer;
+    console.log("Incoming WebRTC media call from", remotePeerId);
+
+    // Close any previous incoming call from this peer
+    removeIncomingMediaCall(remotePeerId);
+
+    const cardEl = document.createElement("div");
+    cardEl.className = "video-card";
+    cardEl.dataset.peerId = remotePeerId;
+
+    const videoEl = document.createElement("video");
+    videoEl.autoplay = true;
+    videoEl.playsInline = true;
+
+    const labelEl = document.createElement("span");
+    labelEl.className = "video-label";
+    const fallbackName = call.metadata && call.metadata.username ? call.metadata.username : null;
+    labelEl.textContent = getDisplayNameForPeer(remotePeerId, fallbackName);
+
+    cardEl.appendChild(videoEl);
+    cardEl.appendChild(labelEl);
+
+    const info = {
+        call,
+        cardEl,
+        videoEl,
+        labelEl,
+        fallbackName,
+        autoplayMuted: false
+    };
+    incomingMediaCalls.set(remotePeerId, info);
+
+    // Answer without a stream (receive-only); our own stream is sent via outgoingMediaCalls
+    call.answer();
+
+    call.on("stream", remoteStream => {
+        if (incomingMediaCalls.get(remotePeerId) !== info) return;
+
+        if (!cardEl.parentElement && videoGridEl) {
+            videoGridEl.appendChild(cardEl);
+        }
+
+        videoEl.srcObject = remoteStream;
+        videoEl.play().catch(() => {
+            // Browser blocked autoplay with audio: mute temporarily and let user click to unmute
+            videoEl.muted = true;
+            info.autoplayMuted = true;
+            refreshVideoLabels();
+            videoEl.play().catch(() => {});
+
+            cardEl.style.cursor = "pointer";
+            cardEl.addEventListener("click", () => {
+                videoEl.muted = false;
+                info.autoplayMuted = false;
+                cardEl.style.cursor = "";
+                refreshVideoLabels();
+                videoEl.play().catch(() => {});
+            }, { once: true });
+        });
+    });
+
+    call.on("close", () => {
+        if (incomingMediaCalls.get(remotePeerId) === info) {
+            removeIncomingMediaCall(remotePeerId);
+        }
+    });
+
+    call.on("error", err => {
+        console.warn("Incoming media call error from", remotePeerId, err);
+        if (incomingMediaCalls.get(remotePeerId) === info) {
+            removeIncomingMediaCall(remotePeerId);
+        }
+    });
+
+    if (call.peerConnection) {
+        call.peerConnection.addEventListener("iceconnectionstatechange", () => {
+            const state = call.peerConnection.iceConnectionState;
+            if ((state === "failed" || state === "closed") && incomingMediaCalls.get(remotePeerId) === info) {
+                removeIncomingMediaCall(remotePeerId);
+            }
+        });
+    }
+}
+
+function removeOutgoingMediaCall(remotePeerId) {
+    const call = outgoingMediaCalls.get(remotePeerId);
+    if (!call) return;
+    outgoingMediaCalls.delete(remotePeerId);
+    try {
+        call.close();
+    } catch (e) {
+        // ignore
+    }
+}
+
+function removeIncomingMediaCall(remotePeerId) {
+    const info = incomingMediaCalls.get(remotePeerId);
+    if (!info) return;
+    incomingMediaCalls.delete(remotePeerId);
+    try {
+        info.call.close();
+    } catch (e) {
+        // ignore
+    }
+    if (info.videoEl) {
+        info.videoEl.srcObject = null;
+    }
+    if (info.cardEl && info.cardEl.parentElement) {
+        info.cardEl.remove();
+    }
+}
+
+function cleanupPeerMedia(remotePeerId) {
+    removeOutgoingMediaCall(remotePeerId);
+    removeIncomingMediaCall(remotePeerId);
+}
+
+function closeAllMediaCalls() {
+    for (const remotePeerId of Array.from(outgoingMediaCalls.keys())) {
+        removeOutgoingMediaCall(remotePeerId);
+    }
+    for (const remotePeerId of Array.from(incomingMediaCalls.keys())) {
+        removeIncomingMediaCall(remotePeerId);
+    }
+}
+
+function syncOutgoingMediaCalls() {
+    const activeIds = getActiveRoomPeerIds();
+
+    // Clean up outgoing calls to peers no longer active in the room
+    for (const remotePeerId of Array.from(outgoingMediaCalls.keys())) {
+        if (!activeIds.has(remotePeerId)) {
+            removeOutgoingMediaCall(remotePeerId);
+        }
+    }
+
+    if (!localStream || !peer || !peer.id || peer.disconnected || peer.destroyed) {
+        return;
+    }
+
+    for (const targetId of activeIds) {
+        if (!outgoingMediaCalls.has(targetId)) {
+            startOutgoingMediaCall(targetId);
+        }
+    }
+}
+
+function pruneLeftPeerMediaFromRoster() {
+    if (isHost || roomUsers.length === 0) return;
+
+    const rosterIds = new Set(roomUsers.map(u => u.id));
+    for (const remotePeerId of Array.from(incomingMediaCalls.keys())) {
+        if (!rosterIds.has(remotePeerId)) {
+            removeIncomingMediaCall(remotePeerId);
+        }
+    }
+}
+
+if (toggleCameraBtn) toggleCameraBtn.onclick = toggleCamera;
+if (toggleMicBtn) toggleMicBtn.onclick = toggleMic;
+if (toggleVideoBtn) toggleVideoBtn.onclick = toggleVideo;
+
+// ==========================================
 // INITIALIZE PEERJS
 // ==========================================
 
@@ -472,7 +890,6 @@ function attachPeerListeners(currentPeer) {
 
         renderUserList();
         updateRoomStatus();
-
         startServerPing();
 
         if (!isHost && hostPeerId && hostPeerId !== id && !peers.has(hostPeerId)) {
@@ -490,9 +907,17 @@ function attachPeerListeners(currentPeer) {
                 }
             }
         }
+
+        syncOutgoingMediaCalls();
     });
 
-    // Incoming connection
+    // Incoming WebRTC media call
+    currentPeer.on("call", call => {
+        if (peer !== currentPeer) return;
+        handleIncomingCall(call);
+    });
+
+    // Incoming DataConnection
     currentPeer.on("connection", conn => {
         if (peer !== currentPeer) return;
         console.log("Incoming connection:", conn.peer);
@@ -849,6 +1274,7 @@ function createNewRoom() {
     });
 
     stopHeartbeat();
+    closeAllMediaCalls();
 
     for (const entry of peers.values()) {
         clearReconnectTimer(entry);
@@ -919,6 +1345,7 @@ function promoteToHost(oldHostEntry) {
         }
     }
 
+    closeAllMediaCalls();
     peers.clear();
     roomUsers = [];
 
@@ -1062,6 +1489,7 @@ function setupConnection(conn) {
         }
         updateRoomStatus();
         renderUserList();
+        syncOutgoingMediaCalls();
     });
 
     conn.on("data", data => {
@@ -1105,6 +1533,7 @@ function setupConnection(conn) {
 
             renderUserList();
             flushPeerOutbox(entry);
+            syncOutgoingMediaCalls();
             return;
         }
 
@@ -1112,7 +1541,21 @@ function setupConnection(conn) {
             if (Array.isArray(data.users)) {
                 roomUsers = data.users;
                 renderUserList();
+                pruneLeftPeerMediaFromRoster();
+                syncOutgoingMediaCalls();
             }
+            return;
+        }
+
+        if (data.type === "camera-stopped") {
+            const stoppedPeerId = data.peerId || entry.id;
+            if (isHost) {
+                broadcastToOpenPeers({
+                    type: "camera-stopped",
+                    peerId: stoppedPeerId
+                }, entry.id);
+            }
+            removeIncomingMediaCall(stoppedPeerId);
             return;
         }
 
@@ -1142,6 +1585,7 @@ function setupConnection(conn) {
             if (!isHost) {
                 // Host closed/reloaded: keep host entry and outbox so client reconnects automatically
                 clearConnectTimer(entry);
+                cleanupPeerMedia(entry.id);
                 roomUsers = [];
                 entry.conn = null;
                 entry.rtt = null;
@@ -1157,6 +1601,7 @@ function setupConnection(conn) {
 
             entry.left = true;
             clearReconnectTimer(entry);
+            cleanupPeerMedia(entry.id);
             broadcastSystemEvent(`${entry.username} left the room`, entry.id);
 
             if (entry.conn) {
@@ -1714,6 +2159,8 @@ window.addEventListener("beforeunload", () => {
         peerId: peer ? peer.id : null
     });
 
+    stopLocalMedia(false);
+    closeAllMediaCalls();
     stopHeartbeat();
     stopServerPing();
 
@@ -1735,4 +2182,5 @@ window.addEventListener("beforeunload", () => {
 // START
 // ==========================================
 
+updateMediaControlsUI();
 initializePeer();

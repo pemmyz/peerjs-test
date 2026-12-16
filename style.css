@@ -38,16 +38,33 @@ button {
     margin: 5px 4px 5px 0;
 }
 
-button:hover {
+button:hover:not(:disabled) {
     background: #245db5;
+}
+
+button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 .secondary-btn {
     background: #444d5d;
 }
 
-.secondary-btn:hover {
+.secondary-btn:hover:not(:disabled) {
     background: #566175;
+}
+
+.danger-btn {
+    background: #d94343;
+}
+
+.danger-btn:hover:not(:disabled) {
+    background: #b83333;
+}
+
+.hidden {
+    display: none !important;
 }
 
 #messages {
@@ -114,6 +131,62 @@ code {
 
 .ping-bad {
     color: #f44336;
+}
+
+/* Webcam / Video Chat */
+.video-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.media-status {
+    font-size: 13px;
+    color: #aab2c0;
+    margin: 4px 0 12px;
+}
+
+.video-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+}
+
+.video-card {
+    position: relative;
+    background: #151922;
+    border: 1px solid #2b3445;
+    border-radius: 8px;
+    overflow: hidden;
+    aspect-ratio: 16 / 9;
+}
+
+.video-card video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    background: #0d1017;
+}
+
+#local-video {
+    transform: scaleX(-1);
+}
+
+.video-label {
+    position: absolute;
+    bottom: 8px;
+    left: 8px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #ffffff;
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    max-width: calc(100% - 16px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* Modal styles for QR Code */
