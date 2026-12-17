@@ -162,6 +162,15 @@ code {
     aspect-ratio: 16 / 9;
 }
 
+.remote-video-card {
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+}
+
+.remote-video-card:hover {
+    border-color: #3278e5;
+}
+
 .video-card video {
     width: 100%;
     height: 100%;
@@ -187,6 +196,86 @@ code {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* Fullscreen remote webcam + bottom-right local PiP */
+.video-grid.is-fullscreen,
+.video-grid:fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    background: #000000;
+    z-index: 2000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    margin: 0;
+    gap: 0;
+}
+
+.video-grid.is-fullscreen .video-card:not(.fullscreen-active):not(#local-video-card),
+.video-grid:fullscreen .video-card:not(.fullscreen-active):not(#local-video-card) {
+    display: none;
+}
+
+.video-grid.is-fullscreen .video-card.fullscreen-active,
+.video-grid:fullscreen .video-card.fullscreen-active {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    aspect-ratio: auto;
+    background: #000000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.video-grid.is-fullscreen .video-card.fullscreen-active video,
+.video-grid:fullscreen .video-card.fullscreen-active video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000000;
+}
+
+.video-grid.is-fullscreen .video-card.fullscreen-active .video-label,
+.video-grid:fullscreen .video-card.fullscreen-active .video-label {
+    bottom: 16px;
+    left: 16px;
+    font-size: 14px;
+}
+
+.video-grid.is-fullscreen #local-video-card,
+.video-grid:fullscreen #local-video-card {
+    position: absolute;
+    bottom: 16px;
+    right: 16px;
+    width: clamp(120px, 22vw, 260px);
+    aspect-ratio: 16 / 9;
+    z-index: 2010;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-radius: 8px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
+}
+
+.exit-fullscreen-btn {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    z-index: 2020;
+    margin: 0;
+    padding: 8px 14px;
+    font-size: 13px;
+    background: rgba(21, 25, 34, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.exit-fullscreen-btn:hover:not(:disabled) {
+    background: rgba(50, 120, 229, 0.9);
 }
 
 /* Modal styles for QR Code */
